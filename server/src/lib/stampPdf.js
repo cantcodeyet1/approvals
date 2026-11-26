@@ -13,26 +13,31 @@ import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 // page instead of just pageIndex — each page is clamped to its own size, so
 // this is safe even if pages in the document vary in dimensions.
 //
-// An optional comment ({ text, x, y, pageIndex, width }) is drawn as its own
-// bordered box, with the same top-left coordinate convention, on its own page
-// only. Its layout constants and wrapping must match client/src/lib/comment.js
-// so the preview shows what actually gets stamped.
+// Each comment ({ text, x, y, pageIndex, width }) is drawn as its own bordered
+// box, with the same top-left coordinate convention, on its own page only. The
+// layout constants and wrapping must match client/src/lib/comment.js so the
+// preview shows what actually gets stamped.
 const COMMENT_PADDING = 6;
 const COMMENT_BASELINE = 10;
 const COMMENT_DEFAULT_WIDTH = 200;
 
 export class UnsupportedTextError extends Error {}
 
-export function commentFromBody({ comment, commentX, commentY, commentPage, commentWidth }) {
-  if (typeof comment !== 'string' || !comment.trim()) return null;
-  const toNumber = (v) => (v === undefined || v === '' ? undefined : Number(v));
-  return {
-    text: comment,
-    x: toNumber(commentX),
-    y: toNumber(commentY),
-    pageIndex: toNumber(commentPage) ?? 0,
-    width: toNumber(commentWidth) || COMMENT_DEFAULT_WIDTH,
-  };
+// `comments` arrives as an array in a JSON body, or as a JSON string in a
+// multipart upload.
+export function commentsFromBody({ comments }) {
+  const list = typeof comments === 'string' ? JSON.parse(comments) : comments;
+  if (!Array.isArray(list)) return [];
+  const finite = (v) => (Number.isFinite(v) ? v : undefined);
+  return list
+    .filter((c) => typeof c?.text === 'string' && c.text.trim())
+    .map((c) => ({
+      text: c.text,
+      x: finite(c.x),
+      y: finite(c.y),
+      pageIndex: finite(c.page) ?? 0,
+      width: finite(c.width) || COMMENT_DEFAULT_WIDTH,
+    }));
 }
 
 function wrapText(text, maxWidth, measure) {
@@ -73,7 +78,7 @@ export async function stampInvoicePdf({
   pageIndex = 0,
   includeText = true,
   allPages = false,
-  comment = null,
+  comments = [],
 }) {
   const pdfDoc = await PDFDocument.load(pdfBytes);
   const pages = pdfDoc.getPages();
@@ -112,6 +117,10 @@ export async function stampInvoicePdf({
 
   const pageAt = (index) => pages[Math.min(Math.max(index, 0), pages.length - 1)];
 
+  // Boxes with no position (the preview couldn't render) stack up from the
+  // bottom of their page instead of landing on top of each other.
+  const stackTop = new Map();
+
   function stampComment({ text, x: commentX, y: commentY, pageIndex: commentPage, width: commentWidth }) {
     const cleaned = text.trim().replace(/\t/g, ' ');
     const supported = new Set(font.getCharacterSet());
@@ -126,8 +135,13 @@ export async function stampInvoicePdf({
     const lines = wrapText(cleaned, boxW - COMMENT_PADDING * 2, (s) => font.widthOfTextAtSize(s, fontSize));
     const boxH = lines.length * lineHeight + COMMENT_PADDING * 2;
     const left = Math.min(Math.max(commentX ?? 40, 0), width - boxW);
+    let wantedTop = commentY;
+    if (wantedTop === undefined) {
+      wantedTop = (stackTop.get(page) ?? 16) + boxH + 8;
+      stackTop.set(page, wantedTop);
+    }
     // Anchored at the top, but pushed up if it would run off the bottom.
-    const top = Math.min(Math.max(commentY ?? 0, boxH), height);
+    const top = Math.min(Math.max(wantedTop, boxH), height);
 
     page.drawRectangle({ x: left + 0.5, y: top - boxH + 0.5, width: boxW - 1, height: boxH - 1, borderColor: magenta, borderWidth: 1 });
     lines.forEach((line, i) => {
@@ -146,7 +160,7 @@ export async function stampInvoicePdf({
   } else {
     stampOnePage(pageAt(pageIndex));
   }
-  if (comment) stampComment(comment);
+  comments.forEach(stampComment);
 
   return pdfDoc.save();
 }

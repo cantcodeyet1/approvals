@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { pdfjsLib } from '../lib/pdfjs';
 import Spinner from './Spinner.jsx';
+import CommentBox from './CommentBox.jsx';
 import {
-  COMMENT_FONT_PT,
   COMMENT_LINE_PT,
   COMMENT_PADDING_PT,
   COMMENT_MIN_WIDTH_PT,
@@ -16,6 +16,8 @@ const LINE_HEIGHT_PT = 14;
 const MARGIN_PT = 24;
 // Room reserved when first placing a comment box, so it can grow as you type.
 const COMMENT_PLACEMENT_LINES = 4;
+
+const clamp = (v, min, max) => Math.min(Math.max(v, min), Math.max(max, min));
 
 function loadImage(url) {
   // Only used to read natural dimensions, never pixel data — no CORS mode needed.
@@ -54,8 +56,8 @@ const overlaps = (a, b) => a.px < b.px + b.w && a.px + a.w > b.px && a.py < b.py
 
 // Scans a grid of candidate spots across the whole page (not just the four
 // corners) so a box lands wherever is actually empty, e.g. below a short table
-// rather than always in a fixed corner. `avoid` is another box to keep clear of.
-function findEmptySpot(canvas, boxW, boxH, marginPx, avoid) {
+// rather than always in a fixed corner. `avoid` lists other boxes to keep clear of.
+function findEmptySpot(canvas, boxW, boxH, marginPx, avoid = []) {
   const maxX = canvas.width - boxW - marginPx;
   const maxY = canvas.height - boxH - marginPx;
   const stepPx = Math.max(20, Math.min(boxW, boxH) / 2);
@@ -67,10 +69,8 @@ function findEmptySpot(canvas, boxW, boxH, marginPx, avoid) {
       }
     }
   }
-  if (avoid) {
-    const clear = candidates.filter((c) => !overlaps({ ...c, w: boxW, h: boxH }, avoid));
-    if (clear.length > 0) candidates = clear;
-  }
+  const clear = candidates.filter((c) => !avoid.some((other) => overlaps({ ...c, w: boxW, h: boxH }, other)));
+  if (clear.length > 0) candidates = clear;
   if (candidates.length === 0) candidates.push({ px: marginPx, py: marginPx });
 
   const imageData = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
@@ -96,20 +96,19 @@ export default function StampPositioner({
   includeText = true,
   value,
   onChange,
-  comment,
-  onCommentChange,
+  allPages = false,
+  comments,
+  onCommentsChange,
+  preview,
 }) {
   const canvasRef = useRef(null);
-  const containerRef = useRef(null);
   const outerRef = useRef(null);
   const dragState = useRef(null);
   const resizeState = useRef(null);
-  const commentDragState = useRef(null);
-  const commentResizeState = useRef(null);
   const pdfRef = useRef(null);
-  const [pageIndex, setPageIndex] = useState(0); // 0-based
-  const [pageInfo, setPageInfo] = useState(null); // { scale, pageWidthPt, pageHeightPt, canvasW, canvasH }
-  const [numPages, setNumPages] = useState(null);
+  const { page: pageIndex, setPage, pageCount, setPageCount, activeCommentId, setActiveCommentId } = preview;
+  // { file, pageIndex, scale, pageWidthPt, pageHeightPt, canvasW, canvasH } of what's on the canvas
+  const [pageInfo, setPageInfo] = useState(null);
   const [boxSizePt, setBoxSizePt] = useState({ width: 180, height: LINE_HEIGHT_PT * 3 + 40 });
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -120,6 +119,9 @@ export default function StampPositioner({
   // the native render width (any phone) clips or mispositions the overlay —
   // it's computed in native pixels, the container isn't.
   const [availableWidth, setAvailableWidth] = useState(CANVAS_TARGET_WIDTH);
+
+  // False while the canvas still shows a different page or document.
+  const ready = Boolean(pageInfo && !loading && pageInfo.file === file && pageInfo.pageIndex === pageIndex);
 
   useEffect(() => {
     const el = outerRef.current;
@@ -137,20 +139,21 @@ export default function StampPositioner({
 
   // Reset to page 1 whenever a new file comes in
   useEffect(() => {
-    setPageIndex(0);
-    pdfRef.current = null;
+    setPage(0);
+    setPageCount(null);
   }, [file]);
 
   // Render the current page to canvas whenever the file or selected page changes
   useEffect(() => {
     if (!file) return;
     let cancelled = false;
+    let renderTask = null;
     setLoading(true);
     setError(null);
 
     (async () => {
       try {
-        let pdf = pdfRef.current;
+        let pdf = pdfRef.current?.file === file ? pdfRef.current.pdf : null;
         if (!pdf) {
           const arrayBuffer = await file.arrayBuffer();
           pdf = await pdfjsLib.getDocument({
@@ -159,9 +162,14 @@ export default function StampPositioner({
             cMapPacked: true,
             standardFontDataUrl: '/pdfjs/standard_fonts/',
           }).promise;
-          pdfRef.current = pdf;
+          pdfRef.current = { file, pdf };
         }
-        if (!cancelled) setNumPages(pdf.numPages);
+        if (cancelled) return;
+        setPageCount(pdf.numPages);
+        if (pageIndex >= pdf.numPages) {
+          setPage(pdf.numPages - 1);
+          return;
+        }
 
         const page = await pdf.getPage(pageIndex + 1);
         const [x0, y0, x1, y1] = page.view;
@@ -175,10 +183,11 @@ export default function StampPositioner({
         canvas.width = viewport.width;
         canvas.height = viewport.height;
         const ctx = canvas.getContext('2d');
-        await page.render({ canvasContext: ctx, viewport }).promise;
+        renderTask = page.render({ canvasContext: ctx, viewport });
+        await renderTask.promise;
 
         if (cancelled) return;
-        setPageInfo({ scale, pageWidthPt, pageHeightPt, canvasW: viewport.width, canvasH: viewport.height });
+        setPageInfo({ file, pageIndex, scale, pageWidthPt, pageHeightPt, canvasW: viewport.width, canvasH: viewport.height });
       } catch (err) {
         if (!cancelled) setError('Could not preview this PDF for positioning. It will still upload normally.');
       } finally {
@@ -188,6 +197,8 @@ export default function StampPositioner({
 
     return () => {
       cancelled = true;
+      // pdf.js refuses to start a new render on a canvas that's still busy.
+      renderTask?.cancel();
     };
   }, [file, pageIndex]);
 
@@ -229,9 +240,44 @@ export default function StampPositioner({
     };
   }, [measureBox]);
 
-  // Size the stamp box, then place it in the emptiest spot
-  async function computeBestSpot() {
-    if (!pageInfo) return;
+  const toPosition = (px, py) => ({
+    xPt: px / pageInfo.scale,
+    yPt: pageInfo.pageHeightPt - py / pageInfo.scale,
+    page: pageIndex,
+  });
+
+  const toPixels = (position) => ({
+    px: position.xPt * pageInfo.scale,
+    py: (pageInfo.pageHeightPt - position.yPt) * pageInfo.scale,
+  });
+
+  // A position can point past the end of a shorter document (shared across a
+  // batch); the server stamps it on the last page, so preview it there too.
+  const pageOf = (position) => (pageCount ? Math.min(position.page, pageCount - 1) : position.page);
+  const stampPage = value ? pageOf(value) : null;
+  const stampElsewhere = Boolean(value) && !allPages && stampPage !== pageIndex;
+
+  function stampRect() {
+    if (!ready || !value || stampElsewhere) return null;
+    return { ...toPixels(value), w: boxSizePt.width * pageInfo.scale, h: boxSizePt.height * pageInfo.scale };
+  }
+
+  const commentWidthPx = (comment) => Math.min(comment.width, pageInfo.pageWidthPt) * pageInfo.scale;
+  const commentHeightPx = (lineCount) => (lineCount * COMMENT_LINE_PT + COMMENT_PADDING_PT * 2) * pageInfo.scale;
+
+  // A comment box in canvas pixels, clamped the same way the server clamps it.
+  function commentRect(comment) {
+    if (!ready || !comment.position || pageOf(comment.position) !== pageIndex) return null;
+    const widthPt = Math.min(comment.width, pageInfo.pageWidthPt);
+    const wrapped = comment.text.trim() ? wrapComment(comment.text, widthPt) : ['Type your comment'];
+    const w = commentWidthPx(comment);
+    const h = commentHeightPx(wrapped.length);
+    const { px, py } = toPixels(comment.position);
+    return { px: clamp(px, 0, pageInfo.canvasW - w), py: clamp(py, 0, pageInfo.canvasH - h), w, h, lines: wrapped };
+  }
+
+  // Puts the stamp in the emptiest spot of the page in view.
+  async function placeStamp() {
     const size = await measureBox();
     setBoxSizePt(size);
 
@@ -240,191 +286,101 @@ export default function StampPositioner({
       size.width * pageInfo.scale,
       size.height * pageInfo.scale,
       MARGIN_PT * pageInfo.scale,
-      commentRect()
+      comments.map(commentRect).filter(Boolean)
     );
-    applyPixelPosition(best.px, best.py, pageInfo);
+    onChange(toPosition(best.px, best.py));
   }
 
+  // The stamp is placed once; after that it stays put while you browse pages.
   useEffect(() => {
-    if (pageInfo && (!value || value.page !== pageIndex)) {
-      computeBestSpot();
-    }
+    if (ready && !value) placeStamp();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageInfo]);
+  }, [ready, !value]);
 
-  function applyPixelPosition(px, py, info = pageInfo) {
-    if (!info) return;
-    const xPt = px / info.scale;
-    const yPt = info.pageHeightPt - py / info.scale;
-    onChange({ xPt, yPt, page: pageIndex });
-  }
+  // New comments land on the page in view, clear of the stamp and each other.
+  const hasUnplaced = comments.some((c) => !c.position);
+  useEffect(() => {
+    if (!ready || !hasUnplaced) return;
+    const reserved = commentHeightPx(COMMENT_PLACEMENT_LINES);
+    const taken = [stampRect(), ...comments.map(commentRect)].filter(Boolean).map((r) => ({ ...r, h: Math.max(r.h, reserved) }));
+    onCommentsChange(
+      comments.map((comment) => {
+        if (comment.position) return comment;
+        const w = commentWidthPx(comment);
+        const best = findEmptySpot(canvasRef.current, w, reserved, MARGIN_PT * pageInfo.scale, taken);
+        taken.push({ px: best.px, py: best.py, w, h: reserved });
+        return { ...comment, position: toPosition(best.px, best.py) };
+      })
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, hasUnplaced]);
 
-  function goToPage(nextIndex) {
-    if (nextIndex < 0 || nextIndex >= numPages) return;
-    setPageIndex(nextIndex);
-  }
-
-  // Convert the stored PDF-point position back to canvas pixels for rendering the overlay
-  function currentPixelPosition() {
-    if (!pageInfo || !value || value.page !== pageIndex) return null;
-    return {
-      px: value.xPt * pageInfo.scale,
-      py: (pageInfo.pageHeightPt - value.yPt) * pageInfo.scale,
-    };
-  }
+  const updateComment = (id, patch) => onCommentsChange(comments.map((c) => (c.id === id ? { ...c, ...patch } : c)));
 
   function handlePointerDown(e) {
-    const pos = currentPixelPosition();
-    if (!pos) return;
+    const rect = stampRect();
+    if (!rect) return;
     dragState.current = {
       startClientX: e.clientX,
       startClientY: e.clientY,
-      startPx: pos.px,
-      startPy: pos.py,
+      startPx: rect.px,
+      startPy: rect.py,
     };
-    e.target.setPointerCapture(e.pointerId);
+    e.currentTarget.setPointerCapture(e.pointerId);
   }
 
   function handlePointerMove(e) {
-    if (!dragState.current || !pageInfo) return;
-    const boxWpx = boxSizePt.width * pageInfo.scale;
-    const boxHpx = boxSizePt.height * pageInfo.scale;
+    const rect = stampRect();
+    if (!dragState.current || !rect) return;
     // Pointer coordinates are in real (post-scale) screen pixels; our stored
     // positions are in native (pre-scale) canvas pixels — convert.
     const dx = (e.clientX - dragState.current.startClientX) / displayScale;
     const dy = (e.clientY - dragState.current.startClientY) / displayScale;
-    let px = dragState.current.startPx + dx;
-    let py = dragState.current.startPy + dy;
-    px = Math.min(Math.max(px, 0), Math.max(pageInfo.canvasW - boxWpx, 0));
-    py = Math.min(Math.max(py, 0), Math.max(pageInfo.canvasH - boxHpx, 0));
-    applyPixelPosition(px, py);
+    const px = clamp(dragState.current.startPx + dx, 0, pageInfo.canvasW - rect.w);
+    const py = clamp(dragState.current.startPy + dy, 0, pageInfo.canvasH - rect.h);
+    onChange(toPosition(px, py));
   }
 
-  function handlePointerUp(e) {
+  function handlePointerUp() {
     dragState.current = null;
-    try {
-      e.target.releasePointerCapture(e.pointerId);
-    } catch {
-      /* no-op */
-    }
   }
 
   function handleResizeDown(e) {
     e.stopPropagation();
     resizeState.current = { startClientX: e.clientX, startWidth: sigWidthPt };
-    e.target.setPointerCapture(e.pointerId);
+    e.currentTarget.setPointerCapture(e.pointerId);
   }
 
   function handleResizeMove(e) {
     if (!resizeState.current || !pageInfo || !onResizeSignature) return;
     e.stopPropagation();
     const dx = (e.clientX - resizeState.current.startClientX) / displayScale / pageInfo.scale;
-    const nextWidth = Math.min(Math.max(Math.round(resizeState.current.startWidth + dx), 40), 220);
-    onResizeSignature(nextWidth);
+    onResizeSignature(clamp(Math.round(resizeState.current.startWidth + dx), 40, 220));
   }
 
-  function handleResizeUp(e) {
+  function handleResizeUp() {
     resizeState.current = null;
-    try {
-      e.target.releasePointerCapture(e.pointerId);
-    } catch {
-      /* no-op */
-    }
   }
 
-  const hasComment = Boolean(comment?.text.trim());
-  // A shared (batch) comment may point past the end of a shorter document; the
-  // server stamps it on the last page, so preview it there too.
-  const commentPage = comment?.position && numPages ? Math.min(comment.position.page, numPages - 1) : null;
-
-  // The comment box in canvas pixels, clamped the same way the server clamps it.
-  function commentRect() {
-    if (!pageInfo || !hasComment || commentPage !== pageIndex) return null;
-    const widthPt = Math.min(comment.width, pageInfo.pageWidthPt);
-    const wrapped = wrapComment(comment.text, widthPt);
-    const w = widthPt * pageInfo.scale;
-    const h = (wrapped.length * COMMENT_LINE_PT + COMMENT_PADDING_PT * 2) * pageInfo.scale;
-    const px = Math.min(Math.max(comment.position.xPt * pageInfo.scale, 0), pageInfo.canvasW - w);
-    const topPy = (pageInfo.pageHeightPt - comment.position.yPt) * pageInfo.scale;
-    const py = Math.max(Math.min(topPy, pageInfo.canvasH - h), 0);
-    return { px, py, w, h, lines: wrapped };
-  }
-
-  function moveComment(px, py) {
-    onCommentChange({
-      ...comment,
-      position: { xPt: px / pageInfo.scale, yPt: pageInfo.pageHeightPt - py / pageInfo.scale, page: pageIndex },
-    });
-  }
-
-  // A new comment lands on the page in view, clear of the signature stamp.
-  useEffect(() => {
-    if (!pageInfo || loading || !hasComment || comment.position) return;
-    const stamp = currentPixelPosition();
-    const best = findEmptySpot(
-      canvasRef.current,
-      Math.min(comment.width, pageInfo.pageWidthPt) * pageInfo.scale,
-      (COMMENT_PLACEMENT_LINES * COMMENT_LINE_PT + COMMENT_PADDING_PT * 2) * pageInfo.scale,
-      MARGIN_PT * pageInfo.scale,
-      stamp && { ...stamp, w: boxSizePt.width * pageInfo.scale, h: boxSizePt.height * pageInfo.scale }
-    );
-    moveComment(best.px, best.py);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageInfo, loading, hasComment, comment?.position]);
-
-  function handleCommentDown(e) {
-    const rect = commentRect();
-    if (!rect) return;
-    commentDragState.current = { startClientX: e.clientX, startClientY: e.clientY, startPx: rect.px, startPy: rect.py };
-    e.currentTarget.setPointerCapture(e.pointerId);
-  }
-
-  function handleCommentMove(e) {
-    const rect = commentRect();
-    const drag = commentDragState.current;
-    if (!drag || !rect) return;
-    const px = drag.startPx + (e.clientX - drag.startClientX) / displayScale;
-    const py = drag.startPy + (e.clientY - drag.startClientY) / displayScale;
-    moveComment(
-      Math.min(Math.max(px, 0), Math.max(pageInfo.canvasW - rect.w, 0)),
-      Math.min(Math.max(py, 0), Math.max(pageInfo.canvasH - rect.h, 0))
-    );
-  }
-
-  function handleCommentResizeDown(e) {
-    e.stopPropagation();
-    commentResizeState.current = { startClientX: e.clientX, startWidth: comment.width };
-    e.target.setPointerCapture(e.pointerId);
-  }
-
-  function handleCommentResizeMove(e) {
-    if (!commentResizeState.current || !pageInfo) return;
-    e.stopPropagation();
-    const dx = (e.clientX - commentResizeState.current.startClientX) / displayScale / pageInfo.scale;
-    const width = Math.round(commentResizeState.current.startWidth + dx);
-    onCommentChange({ ...comment, width: Math.min(Math.max(width, COMMENT_MIN_WIDTH_PT), COMMENT_MAX_WIDTH_PT) });
-  }
-
-  const pixelPos = currentPixelPosition();
-  const commentBox = commentRect();
+  const stamp = stampRect();
 
   return (
     <div className="field">
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
         <label style={{ margin: 0 }}>Position the approval stamp</label>
-        {numPages > 1 && (
+        {pageCount > 1 && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <button type="button" className="btn-icon" onClick={() => goToPage(pageIndex - 1)} disabled={pageIndex === 0} aria-label="Previous page">
+            <button type="button" className="btn-icon" onClick={() => setPage(pageIndex - 1)} disabled={pageIndex === 0} aria-label="Previous page">
               ‹
             </button>
             <span className="helper-text" style={{ margin: 0 }}>
-              Page {pageIndex + 1} of {numPages}
+              Page {pageIndex + 1} of {pageCount}
             </span>
             <button
               type="button"
               className="btn-icon"
-              onClick={() => goToPage(pageIndex + 1)}
-              disabled={pageIndex === numPages - 1}
+              onClick={() => setPage(pageIndex + 1)}
+              disabled={pageIndex >= pageCount - 1}
               aria-label="Next page"
             >
               ›
@@ -432,14 +388,19 @@ export default function StampPositioner({
           </div>
         )}
       </div>
-      <p className="helper-text">Drag the stamp or comment box anywhere on the page, or resize it from the corner.</p>
-      {hasComment && commentPage !== null && commentPage !== pageIndex && (
+      {stampElsewhere ? (
         <p className="helper-text">
-          The comment is on page {commentPage + 1}.{' '}
-          <button type="button" className="btn-ghost" onClick={() => onCommentChange({ ...comment, position: null })}>
-            Move it to this page
+          The stamp is on page {stampPage + 1}.{' '}
+          <button type="button" className="link-button" onClick={placeStamp} disabled={!ready}>
+            Move it here
+          </button>
+          {' · '}
+          <button type="button" className="link-button" onClick={() => setPage(stampPage)}>
+            Go to it
           </button>
         </p>
+      ) : (
+        <p className="helper-text">Drag the stamp or a comment to move it. Resize from the corner dot.</p>
       )}
 
       {error && <div className="error-banner">{error}</div>}
@@ -456,10 +417,7 @@ export default function StampPositioner({
             overflow: 'hidden',
           }}
         >
-          <div
-            ref={containerRef}
-            style={{ position: 'absolute', top: 0, left: 0, transform: `scale(${displayScale})`, transformOrigin: 'top left' }}
-          >
+          <div style={{ position: 'absolute', top: 0, left: 0, transform: `scale(${displayScale})`, transformOrigin: 'top left' }}>
             <canvas ref={canvasRef} style={{ display: 'block' }} />
             {loading && (
               <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, color: 'var(--text-muted)', fontSize: 13 }}>
@@ -467,17 +425,19 @@ export default function StampPositioner({
                 Rendering preview…
               </div>
             )}
-            {pixelPos && pageInfo && (
+            {stamp && (
               <div
+                data-testid="stamp-box"
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerUp}
                 style={{
                   position: 'absolute',
-                  left: pixelPos.px,
-                  top: pixelPos.py,
-                  width: boxSizePt.width * pageInfo.scale,
-                  height: boxSizePt.height * pageInfo.scale,
+                  left: stamp.px,
+                  top: stamp.py,
+                  width: stamp.w,
+                  height: stamp.h,
                   background: 'rgba(255, 255, 255, 0.75)',
                   border: '1.5px dashed #b91c8c',
                   borderRadius: 4,
@@ -531,62 +491,28 @@ export default function StampPositioner({
                 )}
               </div>
             )}
-            {commentBox && (
-              <div
-                data-testid="comment-box"
-                onPointerDown={handleCommentDown}
-                onPointerMove={handleCommentMove}
-                onPointerUp={() => (commentDragState.current = null)}
-                style={{
-                  position: 'absolute',
-                  left: commentBox.px,
-                  top: commentBox.py,
-                  width: commentBox.w,
-                  height: commentBox.h,
-                  padding: COMMENT_PADDING_PT * pageInfo.scale,
-                  background: 'rgba(255, 255, 255, 0.75)',
-                  boxShadow: `inset 0 0 0 ${pageInfo.scale}px #b81c8c`,
-                  cursor: 'grab',
-                  touchAction: 'none',
-                  userSelect: 'none',
-                }}
-              >
-                {commentBox.lines.map((line, i) => (
-                  <div
-                    key={i}
-                    style={{
-                      height: COMMENT_LINE_PT * pageInfo.scale,
-                      lineHeight: `${COMMENT_LINE_PT * pageInfo.scale}px`,
-                      fontSize: COMMENT_FONT_PT * pageInfo.scale,
-                      color: '#b81c8c',
-                      fontFamily: 'Helvetica, Arial, sans-serif',
-                      whiteSpace: 'pre',
-                    }}
-                  >
-                    {line}
-                  </div>
-                ))}
-                <div
-                  data-testid="comment-resize"
-                  onPointerDown={handleCommentResizeDown}
-                  onPointerMove={handleCommentResizeMove}
-                  onPointerUp={() => (commentResizeState.current = null)}
-                  title="Drag to change the comment width"
-                  style={{
-                    position: 'absolute',
-                    right: -6,
-                    bottom: -6,
-                    width: 14,
-                    height: 14,
-                    borderRadius: '50%',
-                    background: '#b91c8c',
-                    border: '2px solid white',
-                    cursor: 'ew-resize',
-                    touchAction: 'none',
-                  }}
+            {comments.map((comment) => {
+              const rect = commentRect(comment);
+              if (!rect) return null;
+              return (
+                <CommentBox
+                  key={comment.id}
+                  rect={rect}
+                  empty={!comment.text.trim()}
+                  width={comment.width}
+                  scale={pageInfo.scale}
+                  displayScale={displayScale}
+                  active={activeCommentId === comment.id}
+                  onActiveChange={(on) => setActiveCommentId(on ? comment.id : null)}
+                  onMove={(px, py) =>
+                    updateComment(comment.id, {
+                      position: toPosition(clamp(px, 0, pageInfo.canvasW - rect.w), clamp(py, 0, pageInfo.canvasH - rect.h)),
+                    })
+                  }
+                  onResize={(width) => updateComment(comment.id, { width: clamp(width, COMMENT_MIN_WIDTH_PT, COMMENT_MAX_WIDTH_PT) })}
                 />
-              </div>
-            )}
+              );
+            })}
           </div>
         </div>
       </div>

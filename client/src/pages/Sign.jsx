@@ -7,8 +7,9 @@ import LoadingSteps, { totalLoadingDuration } from '../components/LoadingSteps.j
 import { DownloadIcon, BackArrowIcon } from '../components/icons.jsx';
 import Spinner, { PageLoading } from '../components/Spinner.jsx';
 import Select from '../components/Select.jsx';
-import CommentField from '../components/CommentField.jsx';
-import { emptyComment, commentFields } from '../lib/comment';
+import CommentList from '../components/CommentList.jsx';
+import { commentPayload } from '../lib/comment';
+import usePagePreview from '../lib/usePagePreview';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const stripExt = (name) => (name || '').replace(/\.pdf$/i, '');
@@ -43,7 +44,8 @@ export default function Sign() {
   const [linkProject, setLinkProject] = useState(true);
   const [linkDate, setLinkDate] = useState(true);
   const [linkStamp, setLinkStamp] = useState(true);
-  const [linkComment, setLinkComment] = useState(true);
+  const [linkComments, setLinkComments] = useState(true);
+  const preview = usePagePreview();
 
   useEffect(() => {
     Promise.all([api.listSigners(), api.listProjects()]).then(async ([signerList, projectList]) => {
@@ -72,7 +74,7 @@ export default function Sign() {
             stampPosition: null,
             sigWidth: null,
             stampAllPages: false,
-            comment: emptyComment(),
+            comments: [],
             status: 'pending',
             resultInvoice: null,
             errorMsg: null,
@@ -91,7 +93,7 @@ export default function Sign() {
 
   function handleFilesSelected(fileList) {
     const defaultProject = docs[activeIndex]?.project || projects[0]?.name || '';
-    const inheritedComment = (linkComment && docs[activeIndex]?.comment) || emptyComment();
+    const inheritedComments = (linkComments && docs[activeIndex]?.comments) || [];
     const newDocs = Array.from(fileList).map((file) => ({
       localId: nextLocalId(),
       invoiceId: null,
@@ -105,7 +107,7 @@ export default function Sign() {
       stampPosition: null,
       sigWidth: null,
       stampAllPages: false,
-      comment: inheritedComment,
+      comments: inheritedComments,
       status: 'pending', // pending | signing | done | error
       resultInvoice: null,
       errorMsg: null,
@@ -134,11 +136,11 @@ export default function Sign() {
     if (key === 'project') setLinkProject(checked);
     if (key === 'date') setLinkDate(checked);
     if (key === 'stamp') setLinkStamp(checked);
-    if (key === 'comment') setLinkComment(checked);
+    if (key === 'comments') setLinkComments(checked);
     if (!checked) return;
     if (key === 'project') setDocs((prev) => prev.map((d) => ({ ...d, project: activeDoc.project })));
     if (key === 'date') setDocs((prev) => prev.map((d) => ({ ...d, approvedDate: activeDoc.approvedDate })));
-    if (key === 'comment') setDocs((prev) => prev.map((d) => ({ ...d, comment: activeDoc.comment })));
+    if (key === 'comments') setDocs((prev) => prev.map((d) => ({ ...d, comments: activeDoc.comments })));
     if (key === 'stamp')
       setDocs((prev) =>
         prev.map((d) => ({
@@ -202,7 +204,7 @@ export default function Sign() {
           signerId,
           sigWidth: docs[i].sigWidth || undefined,
           filename: docs[i].filename,
-          ...commentFields(docs[i].comment),
+          comments: commentPayload(docs[i].comments),
         };
         const invoice = docs[i].invoiceId
           ? await api.approveInvoice(docs[i].invoiceId, payload)
@@ -323,8 +325,10 @@ export default function Sign() {
                 includeText={activeDoc.includeText}
                 value={activeDoc.stampPosition}
                 onChange={(pos) => updateField('stampPosition', pos, linkStamp)}
-                comment={activeDoc.comment}
-                onCommentChange={(c) => updateField('comment', c, linkComment)}
+                allPages={activeDoc.stampAllPages}
+                comments={activeDoc.comments}
+                onCommentsChange={(next) => updateField('comments', next, linkComments)}
+                preview={preview}
               />
 
               {activeDoc.status === 'error' && <div className="error-banner">{activeDoc.errorMsg}</div>}
@@ -413,24 +417,6 @@ export default function Sign() {
                   <label style={{ margin: 0 }}>Stamp every page (same spot on each page)</label>
                 </div>
 
-                <CommentField
-                  comment={activeDoc.comment}
-                  onChange={(c) => updateField('comment', c, linkComment)}
-                  extra={
-                    multiple && (
-                      <label className="link-toggle">
-                        <input
-                          type="checkbox"
-                          checked={linkComment}
-                          onChange={(e) => setLinkField('comment', e.target.checked)}
-                          style={{ width: 'auto' }}
-                        />
-                        Apply to all
-                      </label>
-                    )
-                  }
-                />
-
                 {activeDoc.status === 'done' && (
                   <a className="btn btn-secondary" href={downloadUrl(activeDoc.resultInvoice.id, 'stamped')} style={{ width: '100%', marginBottom: 12 }}>
                     <DownloadIcon size={15} />
@@ -444,6 +430,25 @@ export default function Sign() {
                   </button>
                 )}
               </div>
+
+              <CommentList
+                comments={activeDoc.comments}
+                onChange={(next) => updateField('comments', next, linkComments)}
+                preview={preview}
+                linkToggle={
+                  multiple && (
+                    <label className="link-toggle">
+                      <input
+                        type="checkbox"
+                        checked={linkComments}
+                        onChange={(e) => setLinkField('comments', e.target.checked)}
+                        style={{ width: 'auto' }}
+                      />
+                      Apply to all
+                    </label>
+                  )
+                }
+              />
 
               <div className="card">
                 <button type="button" className="btn btn-secondary" onClick={handleCheckPrice} disabled={checkingPrice} style={{ width: '100%' }}>

@@ -117,8 +117,7 @@ export const api = {
     signerId,
     sigWidth,
     filename,
-    // comment, commentX, commentY, commentPage, commentWidth
-    ...commentData
+    comments,
   }) => {
     const form = new FormData();
     form.append('file', file);
@@ -135,9 +134,7 @@ export const api = {
     if (sigWidth) form.append('sigWidth', sigWidth);
     if (filename) form.append('filename', filename);
     form.append('includeText', includeText === false ? 'false' : 'true');
-    Object.entries(commentData).forEach(([key, value]) => {
-      if (value !== undefined) form.append(key, value);
-    });
+    if (comments?.length) form.append('comments', JSON.stringify(comments));
     const invoice = await request('/api/invoices', { method: 'POST', body: form });
     return {
       ...invoice,

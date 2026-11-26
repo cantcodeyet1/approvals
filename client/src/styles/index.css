@@ -458,12 +458,14 @@ textarea {
 }
 
 :root[data-theme='dark'] input,
+:root[data-theme='dark'] textarea,
 :root[data-theme='dark'] select {
   color-scheme: dark;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) input,
+  :root:not([data-theme='light']) textarea,
   :root:not([data-theme='light']) select {
     color-scheme: dark;
   }
@@ -1354,9 +1356,79 @@ select:focus {
 .sign-sidebar {
   position: sticky;
   top: 84px;
+  /* Scrolls on its own once comments make it taller than the window. */
+  max-height: calc(100vh - 100px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.sign-sidebar > * {
+  flex-shrink: 0;
+}
+
+/* The flex gap already spaces these. */
+.sign-sidebar > .card + .card {
+  margin-top: 0;
+}
+
+/* Comments */
+.comment-heading {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.comment-item {
+  margin-bottom: 14px;
+}
+
+.comment-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.comment-item-actions {
+  display: inline-flex;
+  gap: 12px;
+}
+
+.comment-item textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+}
+
+.link-button {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.link-button:hover {
+  text-decoration: underline;
+}
+
+.link-button.muted {
+  color: var(--text-muted);
+}
+
+.link-button.muted:hover {
+  color: var(--text);
+}
+
+.link-button.danger:hover {
+  color: var(--danger);
 }
 
 @media (max-width: 900px) {
@@ -1366,6 +1438,8 @@ select:focus {
 
   .sign-sidebar {
     position: static;
+    max-height: none;
+    overflow: visible;
   }
 }
 

@@ -7,7 +7,9 @@ export const COMMENT_MIN_WIDTH_PT = 80;
 export const COMMENT_MAX_WIDTH_PT = 450;
 export const COMMENT_MAX_LENGTH = 500;
 
-export const emptyComment = () => ({ text: '', position: null, width: 200 });
+let lastId = 0;
+// position stays null until the preview places the box on the page in view.
+export const newComment = () => ({ id: `comment-${++lastId}`, text: '', position: null, width: 200 });
 
 let measureCtx = null;
 
@@ -45,14 +47,9 @@ export function wrapComment(text, widthPt) {
   return lines;
 }
 
-// The request fields for a document's comment; empty when there is none.
-export function commentFields(comment) {
-  if (!comment?.text.trim()) return {};
-  return {
-    comment: comment.text,
-    commentX: comment.position?.xPt,
-    commentY: comment.position?.yPt,
-    commentPage: comment.position?.page,
-    commentWidth: comment.width,
-  };
+// What gets sent to be stamped; boxes left empty are skipped.
+export function commentPayload(comments) {
+  return comments
+    .filter((c) => c.text.trim())
+    .map((c) => ({ text: c.text, x: c.position?.xPt, y: c.position?.yPt, page: c.position?.page, width: c.width }));
 }
