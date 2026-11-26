@@ -50,7 +50,14 @@ $headers = @{ "X-Agent-Secret" = $AgentSecret }
 function Send-ApprovalsJob {
   param($Job)
 
-  $outlook = New-Object -ComObject Outlook.Application
+  # Attach to the Outlook that's already running if there is one, otherwise
+  # start it. Note: an unlicensed (read-only) Outlook can't create new items,
+  # and CreateItem then fails with a bare "The operation failed."
+  try {
+    $outlook = [Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application')
+  } catch {
+    $outlook = New-Object -ComObject Outlook.Application
+  }
   $mail = $outlook.CreateItem(0) # olMailItem
   $mail.To = $Job.to
   if ($Job.cc) { $mail.CC = $Job.cc }
