@@ -8,6 +8,8 @@ import StampPositioner from '../components/StampPositioner.jsx';
 import PriceCheckPopover from '../components/PriceCheckPopover.jsx';
 import LoadingSteps, { totalLoadingDuration } from '../components/LoadingSteps.jsx';
 import Select from '../components/Select.jsx';
+import CommentField from '../components/CommentField.jsx';
+import { emptyComment, commentFields } from '../lib/comment';
 
 const stripExt = (name) => (name || '').replace(/\.pdf$/i, '');
 
@@ -39,6 +41,7 @@ export default function InvoiceDetail() {
   const [stampPosition, setStampPosition] = useState(null);
   const [sigWidth, setSigWidth] = useState(null);
   const [stampAllPages, setStampAllPages] = useState(false);
+  const [comment, setComment] = useState(emptyComment);
   const [loadingEdit, setLoadingEdit] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -79,6 +82,7 @@ export default function InvoiceDetail() {
       setStampPosition(null);
       setSigWidth(null);
       setStampAllPages(false);
+      setComment(emptyComment());
       setEditing(true);
     } catch (err) {
       setError(err.message);
@@ -120,6 +124,7 @@ export default function InvoiceDetail() {
         signerId,
         sigWidth: sigWidth || undefined,
         filename,
+        ...commentFields(comment),
       });
       setEditing(false);
       await loadInvoice();
@@ -176,6 +181,8 @@ export default function InvoiceDetail() {
               includeText={includeText}
               value={stampPosition}
               onChange={setStampPosition}
+              comment={comment}
+              onCommentChange={setComment}
             />
           </div>
 
@@ -217,6 +224,8 @@ export default function InvoiceDetail() {
                 />
                 <label style={{ margin: 0 }}>Stamp every page (same spot on each page)</label>
               </div>
+
+              <CommentField comment={comment} onChange={setComment} />
             </div>
 
             <div className="card">

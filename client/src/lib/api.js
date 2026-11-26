@@ -84,24 +84,12 @@ export const api = {
   },
   approveInvoice: async (
     id,
-    { project, approvedDate, itemDescription, stampX, stampY, stampPage, stampAllPages, includeText, signerId, sigWidth, filename }
+    payload
   ) => {
     const invoice = await request(`/api/invoices/${id}/approve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        project,
-        approvedDate,
-        itemDescription,
-        stampX,
-        stampY,
-        stampPage,
-        stampAllPages,
-        includeText,
-        signerId,
-        sigWidth,
-        filename,
-      }),
+      body: JSON.stringify(payload),
     });
     return {
       ...invoice,
@@ -129,6 +117,8 @@ export const api = {
     signerId,
     sigWidth,
     filename,
+    // comment, commentX, commentY, commentPage, commentWidth
+    ...commentData
   }) => {
     const form = new FormData();
     form.append('file', file);
@@ -145,6 +135,9 @@ export const api = {
     if (sigWidth) form.append('sigWidth', sigWidth);
     if (filename) form.append('filename', filename);
     form.append('includeText', includeText === false ? 'false' : 'true');
+    Object.entries(commentData).forEach(([key, value]) => {
+      if (value !== undefined) form.append(key, value);
+    });
     const invoice = await request('/api/invoices', { method: 'POST', body: form });
     return {
       ...invoice,

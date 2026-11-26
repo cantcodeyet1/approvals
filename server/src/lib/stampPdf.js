@@ -12,6 +12,55 @@ import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 // When allPages is true, the same stamp is drawn at the same (x, y) on every
 // page instead of just pageIndex — each page is clamped to its own size, so
 // this is safe even if pages in the document vary in dimensions.
+//
+// An optional comment ({ text, x, y, pageIndex, width }) is drawn as its own
+// bordered box, with the same top-left coordinate convention, on its own page
+// only. Its layout constants and wrapping must match client/src/lib/comment.js
+// so the preview shows what actually gets stamped.
+const COMMENT_PADDING = 6;
+const COMMENT_BASELINE = 10;
+const COMMENT_DEFAULT_WIDTH = 200;
+
+export class UnsupportedTextError extends Error {}
+
+export function commentFromBody({ comment, commentX, commentY, commentPage, commentWidth }) {
+  if (typeof comment !== 'string' || !comment.trim()) return null;
+  const toNumber = (v) => (v === undefined || v === '' ? undefined : Number(v));
+  return {
+    text: comment,
+    x: toNumber(commentX),
+    y: toNumber(commentY),
+    pageIndex: toNumber(commentPage) ?? 0,
+    width: toNumber(commentWidth) || COMMENT_DEFAULT_WIDTH,
+  };
+}
+
+function wrapText(text, maxWidth, measure) {
+  const lines = [];
+  for (const paragraph of text.split(/\r?\n/)) {
+    let line = '';
+    for (const word of paragraph.split(' ')) {
+      const candidate = line ? `${line} ${word}` : word;
+      if (measure(candidate) <= maxWidth) {
+        line = candidate;
+        continue;
+      }
+      if (line) lines.push(line);
+      line = '';
+      // A single word wider than the box gets broken mid-word.
+      for (const char of word) {
+        if (line && measure(line + char) > maxWidth) {
+          lines.push(line);
+          line = '';
+        }
+        line += char;
+      }
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
 export async function stampInvoicePdf({
   pdfBytes,
   approvedBy,
@@ -24,6 +73,7 @@ export async function stampInvoicePdf({
   pageIndex = 0,
   includeText = true,
   allPages = false,
+  comment = null,
 }) {
   const pdfDoc = await PDFDocument.load(pdfBytes);
   const pages = pdfDoc.getPages();
@@ -60,11 +110,43 @@ export async function stampInvoicePdf({
     }
   }
 
+  const pageAt = (index) => pages[Math.min(Math.max(index, 0), pages.length - 1)];
+
+  function stampComment({ text, x: commentX, y: commentY, pageIndex: commentPage, width: commentWidth }) {
+    const cleaned = text.trim().replace(/\t/g, ' ');
+    const supported = new Set(font.getCharacterSet());
+    const unsupported = [...new Set([...cleaned].filter((c) => c !== '\r' && c !== '\n' && !supported.has(c.codePointAt(0))))];
+    if (unsupported.length > 0) {
+      throw new UnsupportedTextError(`The comment contains characters that cannot be stamped: ${unsupported.join(' ')}`);
+    }
+
+    const page = pageAt(commentPage);
+    const { width, height } = page.getSize();
+    const boxW = Math.min(commentWidth, width);
+    const lines = wrapText(cleaned, boxW - COMMENT_PADDING * 2, (s) => font.widthOfTextAtSize(s, fontSize));
+    const boxH = lines.length * lineHeight + COMMENT_PADDING * 2;
+    const left = Math.min(Math.max(commentX ?? 40, 0), width - boxW);
+    // Anchored at the top, but pushed up if it would run off the bottom.
+    const top = Math.min(Math.max(commentY ?? 0, boxH), height);
+
+    page.drawRectangle({ x: left + 0.5, y: top - boxH + 0.5, width: boxW - 1, height: boxH - 1, borderColor: magenta, borderWidth: 1 });
+    lines.forEach((line, i) => {
+      page.drawText(line, {
+        x: left + COMMENT_PADDING,
+        y: top - COMMENT_PADDING - COMMENT_BASELINE - i * lineHeight,
+        size: fontSize,
+        font,
+        color: magenta,
+      });
+    });
+  }
+
   if (allPages) {
     pages.forEach(stampOnePage);
   } else {
-    stampOnePage(pages[Math.min(Math.max(pageIndex, 0), pages.length - 1)]);
+    stampOnePage(pageAt(pageIndex));
   }
+  if (comment) stampComment(comment);
 
   return pdfDoc.save();
 }

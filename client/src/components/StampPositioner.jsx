@@ -1,11 +1,21 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { pdfjsLib } from '../lib/pdfjs';
 import Spinner from './Spinner.jsx';
+import {
+  COMMENT_FONT_PT,
+  COMMENT_LINE_PT,
+  COMMENT_PADDING_PT,
+  COMMENT_MIN_WIDTH_PT,
+  COMMENT_MAX_WIDTH_PT,
+  wrapComment,
+} from '../lib/comment';
 
 const CANVAS_TARGET_WIDTH = 640;
 const FONT_SIZE_PT = 11;
 const LINE_HEIGHT_PT = 14;
 const MARGIN_PT = 24;
+// Room reserved when first placing a comment box, so it can grow as you type.
+const COMMENT_PLACEMENT_LINES = 4;
 
 function loadImage(url) {
   // Only used to read natural dimensions, never pixel data — no CORS mode needed.
@@ -40,6 +50,41 @@ function inkRatio(imageData, canvasW, canvasH, boxX, boxY, boxW, boxH) {
   return sampled === 0 ? 1 : inked / sampled;
 }
 
+const overlaps = (a, b) => a.px < b.px + b.w && a.px + a.w > b.px && a.py < b.py + b.h && a.py + a.h > b.py;
+
+// Scans a grid of candidate spots across the whole page (not just the four
+// corners) so a box lands wherever is actually empty, e.g. below a short table
+// rather than always in a fixed corner. `avoid` is another box to keep clear of.
+function findEmptySpot(canvas, boxW, boxH, marginPx, avoid) {
+  const maxX = canvas.width - boxW - marginPx;
+  const maxY = canvas.height - boxH - marginPx;
+  const stepPx = Math.max(20, Math.min(boxW, boxH) / 2);
+  let candidates = [];
+  if (maxX >= marginPx && maxY >= marginPx) {
+    for (let py = marginPx; py <= maxY + 0.001; py += stepPx) {
+      for (let px = marginPx; px <= maxX + 0.001; px += stepPx) {
+        candidates.push({ px: Math.min(px, maxX), py: Math.min(py, maxY) });
+      }
+    }
+  }
+  if (avoid) {
+    const clear = candidates.filter((c) => !overlaps({ ...c, w: boxW, h: boxH }, avoid));
+    if (clear.length > 0) candidates = clear;
+  }
+  if (candidates.length === 0) candidates.push({ px: marginPx, py: marginPx });
+
+  const imageData = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+  const scored = candidates.map((c) => ({
+    ...c,
+    score: inkRatio(imageData, canvas.width, canvas.height, c.px, c.py, boxW, boxH),
+  }));
+  const minScore = Math.min(...scored.map((c) => c.score));
+  // Among the emptiest spots, prefer the one closest to the bottom-right —
+  // the conventional place to sign — instead of an arbitrary empty gap.
+  const emptiest = scored.filter((c) => c.score <= minScore + 0.01);
+  return emptiest.sort((a, b) => b.py + b.px - (a.py + a.px))[0];
+}
+
 export default function StampPositioner({
   file,
   approvedBy,
@@ -51,12 +96,16 @@ export default function StampPositioner({
   includeText = true,
   value,
   onChange,
+  comment,
+  onCommentChange,
 }) {
   const canvasRef = useRef(null);
   const containerRef = useRef(null);
   const outerRef = useRef(null);
   const dragState = useRef(null);
   const resizeState = useRef(null);
+  const commentDragState = useRef(null);
+  const commentResizeState = useRef(null);
   const pdfRef = useRef(null);
   const [pageIndex, setPageIndex] = useState(0); // 0-based
   const [pageInfo, setPageInfo] = useState(null); // { scale, pageWidthPt, pageHeightPt, canvasW, canvasH }
@@ -181,48 +230,20 @@ export default function StampPositioner({
   }, [measureBox]);
 
   // Size the stamp box, then place it in the emptiest spot
-  const computeBestSpot = useCallback(async () => {
+  async function computeBestSpot() {
     if (!pageInfo) return;
-    const ctx = canvasRef.current.getContext('2d');
-
     const size = await measureBox();
-    const widthPt = size.width;
-    const heightPt = size.height;
     setBoxSizePt(size);
 
-    const boxWpx = widthPt * pageInfo.scale;
-    const boxHpx = heightPt * pageInfo.scale;
-    const marginPx = MARGIN_PT * pageInfo.scale;
-
-    // Scan a grid of candidate spots across the whole page (not just the four
-    // corners) so the stamp lands wherever is actually empty, e.g. below a
-    // short table rather than always in a fixed corner.
-    const maxX = pageInfo.canvasW - boxWpx - marginPx;
-    const maxY = pageInfo.canvasH - boxHpx - marginPx;
-    const stepPx = Math.max(20, Math.min(boxWpx, boxHpx) / 2);
-    const candidates = [];
-    if (maxX >= marginPx && maxY >= marginPx) {
-      for (let py = marginPx; py <= maxY + 0.001; py += stepPx) {
-        for (let px = marginPx; px <= maxX + 0.001; px += stepPx) {
-          candidates.push({ px: Math.min(px, maxX), py: Math.min(py, maxY) });
-        }
-      }
-    }
-    if (candidates.length === 0) candidates.push({ px: marginPx, py: marginPx });
-
-    const imageData = ctx.getImageData(0, 0, pageInfo.canvasW, pageInfo.canvasH);
-    const scored = candidates.map((c) => ({
-      ...c,
-      score: inkRatio(imageData, pageInfo.canvasW, pageInfo.canvasH, c.px, c.py, boxWpx, boxHpx),
-    }));
-    const minScore = Math.min(...scored.map((c) => c.score));
-    // Among the emptiest spots, prefer the one closest to the bottom-right —
-    // the conventional place to sign — instead of an arbitrary empty gap.
-    const emptiest = scored.filter((c) => c.score <= minScore + 0.01);
-    const best = emptiest.sort((a, b) => b.py + b.px - (a.py + a.px))[0];
-
+    const best = findEmptySpot(
+      canvasRef.current,
+      size.width * pageInfo.scale,
+      size.height * pageInfo.scale,
+      MARGIN_PT * pageInfo.scale,
+      commentRect()
+    );
     applyPixelPosition(best.px, best.py, pageInfo);
-  }, [pageInfo, measureBox]);
+  }
 
   useEffect(() => {
     if (pageInfo && (!value || value.page !== pageIndex)) {
@@ -311,7 +332,81 @@ export default function StampPositioner({
     }
   }
 
+  const hasComment = Boolean(comment?.text.trim());
+  // A shared (batch) comment may point past the end of a shorter document; the
+  // server stamps it on the last page, so preview it there too.
+  const commentPage = comment?.position && numPages ? Math.min(comment.position.page, numPages - 1) : null;
+
+  // The comment box in canvas pixels, clamped the same way the server clamps it.
+  function commentRect() {
+    if (!pageInfo || !hasComment || commentPage !== pageIndex) return null;
+    const widthPt = Math.min(comment.width, pageInfo.pageWidthPt);
+    const wrapped = wrapComment(comment.text, widthPt);
+    const w = widthPt * pageInfo.scale;
+    const h = (wrapped.length * COMMENT_LINE_PT + COMMENT_PADDING_PT * 2) * pageInfo.scale;
+    const px = Math.min(Math.max(comment.position.xPt * pageInfo.scale, 0), pageInfo.canvasW - w);
+    const topPy = (pageInfo.pageHeightPt - comment.position.yPt) * pageInfo.scale;
+    const py = Math.max(Math.min(topPy, pageInfo.canvasH - h), 0);
+    return { px, py, w, h, lines: wrapped };
+  }
+
+  function moveComment(px, py) {
+    onCommentChange({
+      ...comment,
+      position: { xPt: px / pageInfo.scale, yPt: pageInfo.pageHeightPt - py / pageInfo.scale, page: pageIndex },
+    });
+  }
+
+  // A new comment lands on the page in view, clear of the signature stamp.
+  useEffect(() => {
+    if (!pageInfo || loading || !hasComment || comment.position) return;
+    const stamp = currentPixelPosition();
+    const best = findEmptySpot(
+      canvasRef.current,
+      Math.min(comment.width, pageInfo.pageWidthPt) * pageInfo.scale,
+      (COMMENT_PLACEMENT_LINES * COMMENT_LINE_PT + COMMENT_PADDING_PT * 2) * pageInfo.scale,
+      MARGIN_PT * pageInfo.scale,
+      stamp && { ...stamp, w: boxSizePt.width * pageInfo.scale, h: boxSizePt.height * pageInfo.scale }
+    );
+    moveComment(best.px, best.py);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageInfo, loading, hasComment, comment?.position]);
+
+  function handleCommentDown(e) {
+    const rect = commentRect();
+    if (!rect) return;
+    commentDragState.current = { startClientX: e.clientX, startClientY: e.clientY, startPx: rect.px, startPy: rect.py };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }
+
+  function handleCommentMove(e) {
+    const rect = commentRect();
+    const drag = commentDragState.current;
+    if (!drag || !rect) return;
+    const px = drag.startPx + (e.clientX - drag.startClientX) / displayScale;
+    const py = drag.startPy + (e.clientY - drag.startClientY) / displayScale;
+    moveComment(
+      Math.min(Math.max(px, 0), Math.max(pageInfo.canvasW - rect.w, 0)),
+      Math.min(Math.max(py, 0), Math.max(pageInfo.canvasH - rect.h, 0))
+    );
+  }
+
+  function handleCommentResizeDown(e) {
+    e.stopPropagation();
+    commentResizeState.current = { startClientX: e.clientX, startWidth: comment.width };
+    e.target.setPointerCapture(e.pointerId);
+  }
+
+  function handleCommentResizeMove(e) {
+    if (!commentResizeState.current || !pageInfo) return;
+    e.stopPropagation();
+    const dx = (e.clientX - commentResizeState.current.startClientX) / displayScale / pageInfo.scale;
+    const width = Math.round(commentResizeState.current.startWidth + dx);
+    onCommentChange({ ...comment, width: Math.min(Math.max(width, COMMENT_MIN_WIDTH_PT), COMMENT_MAX_WIDTH_PT) });
+  }
+
   const pixelPos = currentPixelPosition();
+  const commentBox = commentRect();
 
   return (
     <div className="field">
@@ -337,7 +432,15 @@ export default function StampPositioner({
           </div>
         )}
       </div>
-      <p className="helper-text">Drag the stamp anywhere on the page, or resize it from the corner.</p>
+      <p className="helper-text">Drag the stamp or comment box anywhere on the page, or resize it from the corner.</p>
+      {hasComment && commentPage !== null && commentPage !== pageIndex && (
+        <p className="helper-text">
+          The comment is on page {commentPage + 1}.{' '}
+          <button type="button" className="btn-ghost" onClick={() => onCommentChange({ ...comment, position: null })}>
+            Move it to this page
+          </button>
+        </p>
+      )}
 
       {error && <div className="error-banner">{error}</div>}
 
@@ -426,6 +529,62 @@ export default function StampPositioner({
                     }}
                   />
                 )}
+              </div>
+            )}
+            {commentBox && (
+              <div
+                data-testid="comment-box"
+                onPointerDown={handleCommentDown}
+                onPointerMove={handleCommentMove}
+                onPointerUp={() => (commentDragState.current = null)}
+                style={{
+                  position: 'absolute',
+                  left: commentBox.px,
+                  top: commentBox.py,
+                  width: commentBox.w,
+                  height: commentBox.h,
+                  padding: COMMENT_PADDING_PT * pageInfo.scale,
+                  background: 'rgba(255, 255, 255, 0.75)',
+                  boxShadow: `inset 0 0 0 ${pageInfo.scale}px #b81c8c`,
+                  cursor: 'grab',
+                  touchAction: 'none',
+                  userSelect: 'none',
+                }}
+              >
+                {commentBox.lines.map((line, i) => (
+                  <div
+                    key={i}
+                    style={{
+                      height: COMMENT_LINE_PT * pageInfo.scale,
+                      lineHeight: `${COMMENT_LINE_PT * pageInfo.scale}px`,
+                      fontSize: COMMENT_FONT_PT * pageInfo.scale,
+                      color: '#b81c8c',
+                      fontFamily: 'Helvetica, Arial, sans-serif',
+                      whiteSpace: 'pre',
+                    }}
+                  >
+                    {line}
+                  </div>
+                ))}
+                <div
+                  data-testid="comment-resize"
+                  onPointerDown={handleCommentResizeDown}
+                  onPointerMove={handleCommentResizeMove}
+                  onPointerUp={() => (commentResizeState.current = null)}
+                  title="Drag to change the comment width"
+                  style={{
+                    position: 'absolute',
+                    right: -6,
+                    bottom: -6,
+                    width: 14,
+                    height: 14,
+                    borderRadius: '50%',
+                    background: '#b91c8c',
+                    border: '2px solid white',
+                    cursor: 'ew-resize',
+                    touchAction: 'none',
+                  }}
+                />
               </div>
             )}
           </div>

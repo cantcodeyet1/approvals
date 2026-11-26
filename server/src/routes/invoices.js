@@ -4,7 +4,7 @@ import { ZipArchive } from 'archiver';
 import { randomUUID } from 'crypto';
 import { supabase } from '../lib/supabaseAdmin.js';
 import { uploadFile, downloadFile, signedUrl, deleteFolder } from '../lib/storage.js';
-import { stampInvoicePdf } from '../lib/stampPdf.js';
+import { stampInvoicePdf, commentFromBody, UnsupportedTextError } from '../lib/stampPdf.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
 const router = Router();
@@ -184,8 +184,10 @@ router.post('/:id/approve', async (req, res) => {
       pageIndex: stampPage !== undefined ? Number(stampPage) : 0,
       includeText: includeText !== false && includeText !== 'false',
       allPages: stampAllPages === true || stampAllPages === 'true',
+      comment: commentFromBody(req.body),
     });
   } catch (err) {
+    if (err instanceof UnsupportedTextError) return res.status(422).json({ error: err.message });
     return res.status(422).json({ error: `Could not stamp file. Is it a valid PDF? (${err.message})` });
   }
 
@@ -282,8 +284,10 @@ router.post('/', upload.single('file'), async (req, res) => {
       pageIndex: stampPage !== undefined ? Number(stampPage) : 0,
       includeText: includeText !== 'false',
       allPages: stampAllPages === true || stampAllPages === 'true',
+      comment: commentFromBody(req.body),
     });
   } catch (err) {
+    if (err instanceof UnsupportedTextError) return res.status(422).json({ error: err.message });
     return res.status(422).json({ error: `Could not stamp file. Is it a valid PDF? (${err.message})` });
   }
 
