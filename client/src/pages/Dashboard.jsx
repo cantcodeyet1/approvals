@@ -15,9 +15,29 @@ const FILTERS = [
   { value: 'approved', label: 'Approved' },
 ];
 
-// Kept across visits so coming back to the dashboard shows the last list
-// straight away while a fresh copy loads, instead of a loading skeleton.
-let cachedInvoices = null;
+// The last list is kept in memory and in localStorage, so coming back to the
+// dashboard — or refreshing the page — shows it straight away while a fresh
+// copy loads, instead of a loading skeleton.
+const CACHE_KEY = 'approvals.invoices';
+let cachedInvoices = readStoredInvoices();
+
+function readStoredInvoices() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(CACHE_KEY));
+    return Array.isArray(stored) ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeInvoices(invoices) {
+  cachedInvoices = invoices;
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify(invoices));
+  } catch {
+    // Storage full or blocked: the in-memory copy still works for this visit.
+  }
+}
 
 export default function Dashboard() {
   const navigate = useNavigate();
@@ -51,8 +71,8 @@ export default function Dashboard() {
   }, []);
 
   useEffect(() => {
-    if (!loading) cachedInvoices = invoices;
-  }, [invoices, loading]);
+    if (!loading && !error) storeInvoices(invoices);
+  }, [invoices, loading, error]);
 
   async function handleLoadDocuments(fileList) {
     setError(null);
