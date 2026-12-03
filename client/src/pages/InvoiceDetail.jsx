@@ -49,9 +49,8 @@ export default function InvoiceDetail() {
 
   function loadInvoice() {
     return api
-      .listInvoices()
-      .then((invoices) => {
-        const found = invoices.find((inv) => inv.id === id);
+      .getInvoices([id])
+      .then(([found]) => {
         if (!found) throw new Error('Invoice not found');
         setInvoice(found);
       })

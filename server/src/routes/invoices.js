@@ -41,8 +41,13 @@ function timestampForFilename() {
 
 router.get('/', async (req, res) => {
   const status = req.query.status;
+  const ids = String(req.query.ids || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
   let query = supabase.from('invoices').select('*').order('created_at', { ascending: false });
   if (status && status !== 'all') query = query.eq('status', status);
+  if (ids.length > 0) query = query.in('id', ids);
 
   const { data, error } = await query;
   if (error) return res.status(500).json({ error: error.message });

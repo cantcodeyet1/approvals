@@ -48,18 +48,19 @@ export default function Sign() {
   const preview = usePagePreview();
 
   useEffect(() => {
-    Promise.all([api.listSigners(), api.listProjects()]).then(async ([signerList, projectList]) => {
-      setSigners(signerList);
-      setSignerId(signerList[0]?.id ?? null);
-      setProjects(projectList);
+    const ids = (searchParams.get('ids') || '').split(',').filter(Boolean);
 
-      const ids = (searchParams.get('ids') || '').split(',').filter(Boolean);
-      if (ids.length === 0) return;
-
-      setLoadingPending(true);
+    (async () => {
       try {
-        const allInvoices = await api.listInvoices();
-        const pendingInvoices = allInvoices.filter((inv) => ids.includes(inv.id));
+        const [signerList, projectList, pendingInvoices] = await Promise.all([
+          api.listSigners(),
+          api.listProjects(),
+          ids.length > 0 ? api.getInvoices(ids) : [],
+        ]);
+        setSigners(signerList);
+        setSignerId(signerList[0]?.id ?? null);
+        setProjects(projectList);
+
         const hydrated = await Promise.all(
           pendingInvoices.map(async (inv) => ({
             localId: nextLocalId(),
@@ -87,7 +88,7 @@ export default function Sign() {
       } finally {
         setLoadingPending(false);
       }
-    });
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

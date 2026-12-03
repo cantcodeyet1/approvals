@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>
+    .mark { fill: #009261; }
+    .check { stroke: #ffffff; }
+    @media (prefers-color-scheme: dark) {
+      .mark { fill: #00efa4; }
+      .check { stroke: #06100b; }
+    }
+  </style>
+  <rect class="mark" width="32" height="32" rx="9" />
+  <path class="check" d="M9.5 16.5l4.5 4.5 9-10" fill="none" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

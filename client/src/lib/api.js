@@ -31,6 +31,14 @@ export function downloadHref(invoiceIds) {
   return invoiceIds.length === 1 ? downloadUrl(invoiceIds[0], 'stamped') : bulkDownloadUrl(invoiceIds);
 }
 
+function withFileUrls(invoice) {
+  return {
+    ...invoice,
+    original_file_url: fileUrl(invoice.original_file_url),
+    stamped_file_url: fileUrl(invoice.stamped_file_url),
+  };
+}
+
 function withSignerUrl(signer) {
   return { ...signer, signature_url: fileUrl(signer.signature_url) };
 }
@@ -66,11 +74,12 @@ export const api = {
   listInvoices: async (status) => {
     const query = status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : '';
     const invoices = await request(`/api/invoices${query}`);
-    return invoices.map((inv) => ({
-      ...inv,
-      original_file_url: fileUrl(inv.original_file_url),
-      stamped_file_url: fileUrl(inv.stamped_file_url),
-    }));
+    return invoices.map(withFileUrls);
+  },
+  // Only the given invoices, so opening one doesn't pay for the whole history.
+  getInvoices: async (ids) => {
+    const invoices = await request(`/api/invoices?ids=${ids.map(encodeURIComponent).join(',')}`);
+    return invoices.map(withFileUrls);
   },
   uploadPending: async (file) => {
     const form = new FormData();

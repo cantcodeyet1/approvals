@@ -15,10 +15,14 @@ const FILTERS = [
   { value: 'approved', label: 'Approved' },
 ];
 
+// Kept across visits so coming back to the dashboard shows the last list
+// straight away while a fresh copy loads, instead of a loading skeleton.
+let cachedInvoices = null;
+
 export default function Dashboard() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [invoices, setInvoices] = useState([]);
+  const [invoices, setInvoices] = useState(() => cachedInvoices || []);
   // The URL is the source of truth for which tab is selected — not a
   // separate piece of state — so a tab click and a link like
   // /?filter=approved (from the History nav item) can never drift apart.
@@ -32,10 +36,9 @@ export default function Dashboard() {
   const [selected, setSelected] = useState(() => new Set());
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!cachedInvoices);
 
   function refresh() {
-    setLoading(true);
     return api
       .listInvoices()
       .then(setInvoices)
@@ -46,6 +49,10 @@ export default function Dashboard() {
   useEffect(() => {
     refresh();
   }, []);
+
+  useEffect(() => {
+    if (!loading) cachedInvoices = invoices;
+  }, [invoices, loading]);
 
   async function handleLoadDocuments(fileList) {
     setError(null);
